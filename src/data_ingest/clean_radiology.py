@@ -10,6 +10,22 @@ env = os.path.dirname(env)  # Go back one directory
 env = os.path.dirname(env)  # Go back one directory
 
 
+def determine_exam_purpose(test_description):
+    """Exam purpose from the exam name: 'screening', 'diagnostic', 'procedure' (biopsy, aspiration, localization)
+    or 'unspecified'. Every breast ultrasound name in 2018-2024 is FOCUSED (diagnostic), a biopsy, or plain
+    'ULTRASOUND BREAST <side>'; SCREENING appears only on mammography and MRI names."""
+    if pd.isna(test_description):
+        return 'unspecified'
+    t = str(test_description).upper()
+    if 'SCREEN' in t:
+        return 'screening'
+    if any(k in t for k in ('BIOPSY', 'ASPIRAT', 'LOCALIZ', 'GUIDANCE', 'GUIDED')):
+        return 'procedure'
+    if 'DIAGNOSTIC' in t or 'FOCUSED' in t:
+        return 'diagnostic'
+    return 'unspecified'
+
+
 def determine_laterality(row):
     # Function to check a single text field
     def check_text_for_laterality(text, right_text, left_text):
@@ -997,6 +1013,9 @@ def filter_rad_data(radiology_df, output_path, surgery_df=None):
     
     # Find Laterality 
     radiology_df['Study_Laterality'] = radiology_df.apply(determine_laterality, axis=1)
+
+    # Screening / diagnostic / procedure, from the exam name
+    radiology_df['Exam_Purpose'] = radiology_df['TEST_DESCRIPTION'].apply(determine_exam_purpose)
     
     # Extract pathology text
     radiology_df['rad_pathology_txt'] = radiology_df['RADIOLOGY_REPORT'].apply(extract_rad_pathology_txt)

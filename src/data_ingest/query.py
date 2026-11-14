@@ -51,6 +51,21 @@ def get_radiology_data(limit=None):
       WHERE imaging_series.SERIES_MODALITY_CODE = 'US'
         AND PAT_PATIENT.US_CORE_BIRTHSEX != 'M'
       {limit_clause}
+    ),
+    -- Order-time reason for exam and order diagnosis code (typed by the ordering clinician before the exam),
+    -- one row per order. Joined to the exam by DIM_RADIOLOGY_EXAM.ORDER_ID; the order ID itself is not selected.
+    order_reason AS (
+      SELECT CAST(ORDER_ID AS STRING) AS ORDER_ID, REASON_FOR_EXAM_TXT, DIAGNOSIS_DESC
+      FROM `ml-mps-adl-intudp-phi-p-d5cb.phi_rad_udpwh_us_p.DIM_RADIOLOGY_STUDYC`
+      WHERE ORDER_ID IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY CAST(ORDER_ID AS STRING) ORDER BY LENGTH(REASON_FOR_EXAM_TXT) DESC) = 1
+    ),
+    -- Indication section of the radiology report (report-derived: labels only, never an inference input),
+    -- one row per exam.
+    report_indication AS (
+      SELECT RADIOLOGY_EXAM_DK, INDICATION_TXT
+      FROM `ml-mps-adl-intudp-phi-p-d5cb.phi_rad_udpwh_us_p.DIM_RADIOLOGY_EXAM_DETAIL_BREAST`
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY RADIOLOGY_EXAM_DK ORDER BY LENGTH(INDICATION_TXT) DESC) = 1
     )
     -- Then get radiology data for these patients with BREAST test descriptions
     SELECT DISTINCT
@@ -92,7 +107,11 @@ def get_radiology_data(limit=None):
       location.address_line AS LOCATION_ADDRESS,
       location.physical_type_text AS LOCATION_TYPE,
       dim_location.LOCATION_DESCRIPTION,
-      RES_PVDR_DIM_HEALTHCARE_PROVIDER.PROVIDER_EMPLOYEE_ID AS RESULT_EMPLOYEE_ID
+      RES_PVDR_DIM_HEALTHCARE_PROVIDER.PROVIDER_EMPLOYEE_ID AS RESULT_EMPLOYEE_ID,
+      -- Why the exam was ordered (order-time; usable as an input) and the report's Indication (labels only)
+      order_reason.REASON_FOR_EXAM_TXT AS ORDER_REASON_FOR_EXAM,
+      order_reason.DIAGNOSIS_DESC AS ORDER_DIAGNOSIS,
+      report_indication.INDICATION_TXT AS REPORT_INDICATION
     FROM us_imaging_patients
     INNER JOIN 
       deduplicated_patients PAT_PATIENT 
@@ -124,6 +143,10 @@ def get_radiology_data(limit=None):
     LEFT JOIN 
       `ml-mps-adl-intudp-phi-p-d5cb.phi_rad_udpwh_us_p.DIM_RADIOLOGY_EXAM_RESULTS_BREAST` breast_results
       ON (rad_exam.RADIOLOGY_EXAM_DK = breast_results.RADIOLOGY_EXAM_DK)
+    LEFT JOIN order_reason
+      ON (CAST(rad_exam.ORDER_ID AS STRING) = order_reason.ORDER_ID)
+    LEFT JOIN report_indication
+      ON (rad_exam.RADIOLOGY_EXAM_DK = report_indication.RADIOLOGY_EXAM_DK)
     LEFT JOIN
       `ml-mps-adl-intfhr-phi-p-3b6e.phi_secondary_use_fhir_clinicnumber_us_p.Location` location
       ON (rad_exam.LOCATION_ID = location.identifier_value)

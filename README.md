@@ -90,6 +90,51 @@ Example with a limit:`python main.py --query --limit=100`
 #### Query Diagram `--query [optional: limit=N]`
 ![CADBUSI Query](/demo/CADBUSI_Query.png)
 
+### Querying Mayo data without the VPN (Vertex job inside the perimeter)
+
+Mayo's BigQuery PHI datasets sit behind VPC Service Controls: from a laptop outside the Mayo network every query
+fails with "VPC Service Controls: Request is prohibited by organization's policy". Do not try to get around it. Instead,
+run the query as a **Vertex AI custom job** in `aif-usr-p-rad-brstai-87d1` (us-central1). The job runs inside the
+perimeter, so BigQuery and GCS are reachable directly. Your machine only calls the Vertex REST API with Application
+Default Credentials (`gcloud auth application-default login`): it submits the job, polls it and reads the output file
+from the bucket. No Workbench VM and no custom image are needed. Verified 2026-11-13 (`launch_order_check.py`).
+
+What makes it work (all handled by `src/cloud/jobs.py` `spec()` / `submit()`):
+
+1. **Run as the Workbench service account:** `service_account=CONFIG["env"]["service_account_identity"]`. The default
+   Vertex identity gets 403 on the PHI datasets.
+2. **Set `GOOGLE_CLOUD_PROJECT=aif-usr-p-rad-brstai-87d1` in the job** (`spec()` does this). Otherwise BigQuery
+   bills the Vertex tenant project (`...-tp`) and fails with "no bigquery.jobs.create permission".
+3. **No internet in the job.** Workers can't reach PyPI, Hugging Face or GitHub, only Google APIs.
+   - Use only the standard library plus what the image ships (`google-auth` is there; `order_reason_check.py` calls
+     the BigQuery REST API with urllib), or a prebuilt cp310 wheelhouse in `Databases/runs/_shared/` installed with
+     `pip install --no-index --find-links` (`launch_query.py`).
+   - Model weights come from `gs://shared-aif-bucket-87d1/pretrained_weights/`.
+4. **Use stock Google images:** `jobs.PY310_CPU_IMAGE` (`pytorch-xla.2-3.py310`) on `n2-standard-8` for CPU work.
+   Vertex rejects GPU images on CPU machines; GPU jobs use `pytorch-gpu.2-3.py310` on a T4.
+5. **Code in, results out through GCS.** Upload the script or a code tarball to `Databases/runs/<run_id>/_job/`. A bash
+   boot script (`command: ["/bin/bash", "-c"]`) copies it in with `gsutil` and copies outputs back to
+   `Databases/runs/<run_id>/` before it exits, since the job's disk is deleted afterwards.
+   - The boot disk must be at least 100 GB, or Vertex rejects the job with HTTP 400.
+6. **Cost controls:** spot only, a timeout, and the spend ledger with its budget gate (`src/cloud/ledger.py`).
+   - A small query job costs a few cents and takes about 2 minutes to start.
+
+Rules still apply:
+- Show the dry run (worst-case cost) and get the user's OK before every submit.
+- Every query filters to the IRB window (`src/irb.py`, `bq_date_filter()`).
+- Read only the columns you need, never identifiers you don't need.
+- Results stay in the Mayo bucket or on approved machines.
+
+```bash
+python -m src.cloud.launch_order_check --sample 3                  # dry run: prints the plan and worst-case cost
+python -m src.cloud.launch_order_check --sample 3 --submit         # one small read-only scouting job
+python -m src.cloud.vertex_api get <job_id>                        # state; logs: python -m src.cloud.vertex_api logs <job_id>
+gsutil cp gs://shared-aif-bucket-87d1/Databases/runs/<run_id>/order_check.txt .
+```
+
+To write a new one-off query job, copy `src/cloud/launch_order_check.py` (a single script, stdlib only, one output
+file). For the full pipeline pull, see `src/cloud/launch_query.py` (repo tarball + wheelhouse).
+
 ### Downloading DICOM Files
 
 The tool offers Cloud Run deployment for efficient DICOM downloads. Dicoms will appear in specified GCP bucket storage:

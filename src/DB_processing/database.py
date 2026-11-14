@@ -104,6 +104,10 @@ class DatabaseManager:
                 location_address TEXT,
                 location_type TEXT,
                 location_description TEXT,
+                exam_purpose TEXT,           -- screening / diagnostic / procedure / unspecified, from test_description
+                order_reason_for_exam TEXT,  -- order-time free text (input allowed)
+                order_diagnosis TEXT,        -- order diagnosis code, e.g. N64.4 breast pain (input allowed)
+                report_indication TEXT,      -- report Indication section: labels only, never an inference input
                 lesion_descriptions TEXT,
                 valid INTEGER,
                 original_accession_number TEXT,
@@ -561,6 +565,7 @@ class DatabaseManager:
             'left_diagnosis_source', 'right_diagnosis_source',
             'location_id', 'location_name', 'location_city', 'location_state',
             'location_zip', 'location_address', 'location_type', 'location_description',
+            'exam_purpose', 'order_reason_for_exam', 'order_diagnosis', 'report_indication',
             'lesion_descriptions',
             'valid',
             'original_accession_number',
