@@ -5,14 +5,15 @@ SQLite database manager that is designed to process breast ultrasound data from 
 ## IRB scope (read before pulling any data)
 
 All data in this repo falls under IRB protocol **#21-003545**, which approves records dated
-**2018-01-01 through 2024-12-31** (inclusive). An earlier build pulled exams dated 2025 and later,
-which led to a reportable deviation. An amendment to widen the window has been filed but is **not
-approved**.
+**2018-01-01 through 2026-12-31** (inclusive). The end date was 2024-12-31 until a modification,
+approved by expedited review on 2026-11-17, extended the date range of review through December 31, 2026
+(start date unchanged). Before that approval an earlier build pulled exams dated 2025 and later, which
+led to a reportable deviation.
 
 - The window is defined in one place, `src/irb.py`. The `--query` BigQuery pulls (radiology,
   pathology, surgery) filter on it, and the run hard-fails if any radiology exam falls outside it.
 - Do not pull new data scope (wider dates, new cohorts, new data elements) without PI approval
-  via the amendment.
+  via a further modification.
 - Older databases (e.g. `cadbusi_2026_7_16.db`) may still contain out-of-window exams. Filter them
   before using them for anything new.
 

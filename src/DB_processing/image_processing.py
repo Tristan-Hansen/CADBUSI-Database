@@ -23,10 +23,17 @@ description_labels_dict = {
             'subclavicular':['subclavicular','subclavcular']},
     'laterality':{'left':['lt','left', 'eft', 'ft'],
                   'right':['rt','right', 'ight', 'ght', 'ht']},
-    'orientation':{'long':['long', 'lon', 'ong'],
-                    'trans':['trans', 'tran', 'tra', 'ans'],
-                    'anti-radial':['anti-rad','anti-radial'],
+    # Whole words before the OCR-fragment lists: matching runs on the text with spaces removed, so "left radial"
+    # becomes "leftradial", which holds the trans fragment "tra" and was read as trans (2026-12-09; same fix in
+    # CADBUSI-Production ocr_features.py). anti-radial before radial, since it contains it.
+    # Oblique stays last, as before ("trans ... oblique" keeps trans).
+    # anti-radial also matches the unhyphenated spellings ('antiradial', 'anti radial' -> 'antiradial' once spaces are
+    # removed, 'anti_radial', 'a-radial', 'ant-radial'), which used to fall through to radial (~42k frames).
+    # Not 'antrad': it matches 'quadrant radial'.
+    'orientation':{'anti-radial':['anti-rad','anti-radial','antirad','anti_rad','a-rad','ant-rad'],
                     'radial':['radial'],
+                    'long':['long', 'lon', 'ong'],
+                    'trans':['trans', 'tran', 'tra', 'ans'],
                     'oblique':['oblique']}
 }
 

@@ -25,8 +25,21 @@ def build_query(config: ExportConfig) -> str:
         "i.crop_x IS NOT NULL",
         "i.crop_w IS NOT NULL",
         "i.crop_h IS NOT NULL",
-        "i.image_name NOT IN (SELECT image_name FROM BadImages)",
     ]
+    # data_selection.py lists every non-breast image in BadImages as 'non-breast area' and stops there. A config
+    # that allows another area (e.g. axilla) lifts only that exclusion for that area; the bilateral-laterality
+    # filter that data_selection never reached for those images is applied here, the rest in apply_image_filters.
+    extra = [a for a in (config.image_filters.allowed_areas or []) if a not in ("breast", "unknown")]
+    not_bad = "i.image_name NOT IN (SELECT image_name FROM BadImages)"
+    if extra:
+        areas = ", ".join(f"'{a}'" for a in extra)
+        not_bad = (
+            f"({not_bad} OR (i.area IN ({areas})"
+            " AND i.image_name IN (SELECT image_name FROM BadImages WHERE exclusion_reason = 'non-breast area')"
+            " AND NOT ((i.laterality IS NULL OR i.laterality = 'unknown')"
+            " AND UPPER(COALESCE(s.study_laterality, '')) = 'BILATERAL')))"
+        )
+    conditions.append(not_bad)
 
     sf = config.scanner_filters
     if sf.allowed_scanners:

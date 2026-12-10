@@ -11,6 +11,7 @@ Databases/runs/_shared/ because job workers may not reach PyPI.
   python -m src.cloud.launch_query --wheelhouse <dir>   # stage the wheelhouse once
   python -m src.cloud.launch_query --limit 100          # dry run
   python -m src.cloud.launch_query --limit 100 --submit
+  python -m src.cloud.launch_query --limit 0 --submit     # full pull, no patient limit
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ pip install -q --no-index --find-links wheelhouse -r query_requirements.in 2>&1 
 cd repo
 export CADBUSI_WRITE_PREFIX="${RUN_PREFIX}/"
 status=0
-python3 main.py --query --limit "${LIMIT}" || status=$?
+if [ "${LIMIT}" = "0" ]; then python3 main.py --query || status=$?; else python3 main.py --query --limit "${LIMIT}" || status=$?; fi
 echo "== query exit status ${status}"
 ls -la data/ || true
 cp /workdir/_job.log data/_job.log 2>/dev/null || true
@@ -85,7 +86,7 @@ def stage_wheelhouse(src: Path, dest: str = WHEELHOUSE, extra=("query_requiremen
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--limit", type=int, default=100, help="patients passed to main.py --query --limit")
+    ap.add_argument("--limit", type=int, default=100, help="patients passed to main.py --query --limit; 0 = no limit (full pull)")
     ap.add_argument("--run-id", default=time.strftime("query_test_%Y%m%d_%H%M"))
     ap.add_argument("--timeout-hours", type=float, default=2.0)
     ap.add_argument("--wheelhouse", type=Path, help="stage this wheelhouse dir and exit")

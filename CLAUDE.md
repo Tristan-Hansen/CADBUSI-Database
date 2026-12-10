@@ -5,10 +5,11 @@ SQLite database build (`--database`) -> exports. See README.md for usage.
 
 ## IRB scope (hard rule)
 
-- IRB protocol **#21-003545** covers records dated **2018-01-01 to 2024-12-31 inclusive**. Nothing
+- IRB protocol **#21-003545** covers records dated **2018-01-01 to 2026-12-31 inclusive**. Nothing
   outside that window may be queried, downloaded, or written into a database.
-- 2025+ exams were pulled by mistake once, which led to a reportable deviation. An amendment to widen
-  the window is pending, not approved. Do not act as though it were approved.
+- The end date was 2024-12-31 until a modification approved by expedited review on 2026-11-17 extended
+  the date range of review through December 31, 2026 (start date unchanged). Before that approval,
+  2025+ exams were pulled by mistake once, which led to a reportable deviation.
 - `src/irb.py` is the single source of truth. Use `bq_date_filter()` in any new BigQuery query and
   `assert_in_irb_window()` on any new pull. Never hardcode the dates anywhere else.
 - Do not widen data scope (dates, cohorts, new data elements or modalities) on your own initiative.
