@@ -21,7 +21,7 @@ from src.cloud import vertex_api as V
 
 REPO = Path(__file__).resolve().parents[2]
 LEDGER = REPO / "cloud_runs" / "gcp_spend.csv"
-CAP_USD = float(os.environ.get("CADBUSI_GCP_CAP_USD", "100"))
+CAP_USD = float(os.environ.get("CADBUSI_GCP_CAP_USD", "500"))
 RATES = {"a2-highgpu-1g": (1.795, "BUS_framework PRICING.md Mayo SPOT a2-highgpu-1g (1x A100 40GB)"),
          "n2-standard-8": (0.45, "conservative upper bound; n2-standard-8 not in PRICING.md"),
          "n1-standard-8-t4": (0.85, "conservative upper bound (~Vertex on-demand list n1-standard-8 + 1x T4); "

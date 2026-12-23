@@ -1,12 +1,6 @@
 from src.DB_processing.tools import append_audit
 from src.DB_processing.database import DatabaseManager
-
-
-def _determine_has_malignant(diagnosis):
-    """Check if a diagnosis string contains MALIGNANT."""
-    if diagnosis is None:
-        return 0
-    return 1 if 'MALIGNANT' in str(diagnosis).upper() else 0
+from src.DB_processing.labels import label_of
 
 
 def _determine_has_benign(diagnosis):
@@ -135,11 +129,11 @@ def _insert_split_row(cursor, columns, original_row, original_accession, lateral
     # Determine diagnosis for this side
     if laterality == 'LEFT':
         diagnosis = original_row.get('left_diagnosis')
-        has_malignant = _determine_has_malignant(diagnosis)
+        has_malignant = label_of(diagnosis)
         has_benign = _determine_has_benign(diagnosis)
     else:
         diagnosis = original_row.get('right_diagnosis')
-        has_malignant = _determine_has_malignant(diagnosis)
+        has_malignant = label_of(diagnosis)
         has_benign = _determine_has_benign(diagnosis)
 
     # Build new row

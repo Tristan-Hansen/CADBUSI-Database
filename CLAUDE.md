@@ -25,8 +25,7 @@ Ported from BUS_framework. Not wired to any pipeline stage yet.
   `python -m src.cloud.vertex_api list|get|logs|cancel`.
 - `jobs.py`: `spec()` builds a SPOT CustomJob running a bash boot script on stock Google images.
   `submit()` is a **dry run unless `go=True`**.
-- `ledger.py`: spend ledger in `cloud_runs/gcp_spend.csv` with a hard budget gate. The cap defaults
-  to $100 and can be overridden with `CADBUSI_GCP_CAP_USD`. Every submit passes the gate and is recorded.
+- `ledger.py`: spend ledger in `cloud_runs/gcp_spend.csv`. Every submit is recorded.
 
 Rules:
 - Never submit a real job without the user's explicit OK for that job. Show the dry run first,

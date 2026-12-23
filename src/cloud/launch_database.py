@@ -73,7 +73,11 @@ export CADBUSI_DATABASE_DIR="${RUN_PREFIX}/database_test/"
 export CADBUSI_DEBUG_DATA_RANGE=""
 export CADBUSI_DICOM_LIST=/workdir/dicom_list.txt
 status=0
-python3 main.py --database || status=$?
+EXTRA=()
+if [ -n "${EXISTING_DB:-}" ]; then
+  gsutil -q cp "gs://${BUCKET}/${EXISTING_DB}" /workdir/existing.db; EXTRA=(--existing-db /workdir/existing.db)
+fi
+python3 main.py --database "${EXTRA[@]}" || status=$?
 echo "== database exit status ${status}"
 cp /workdir/_job.log data/_job.log
 gsutil -q -m cp data/*.json data/*.csv data/_job.log "gs://${BUCKET}/${RUN_PREFIX}/database_test/_logs/" || true
@@ -103,7 +107,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id", required=False)
     ap.add_argument("--stage", choices=["birads", "database"])
-    ap.add_argument("--timeout-hours", type=float)
+    ap.add_argument("--timeout-hours", type=float, help="database stage default: 168 (Vertex's own 7-day maximum)")
+    ap.add_argument("--existing-db", default="", help="bucket path of the current database: only exams not in it are processed")
     ap.add_argument("--gpu-wheelhouse", type=Path, help="stage this GPU wheelhouse dir and exit")
     ap.add_argument("--submit", action="store_true")
     a = ap.parse_args()
@@ -121,10 +126,11 @@ def main():
         sp = jobs.spec(env, BIRADS_BOOT, machine, timeout, disk_gb=100, service_account=sa,
                        image=jobs.PY310_CPU_IMAGE)
     else:
-        timeout = a.timeout_hours or 3.0
+        timeout = a.timeout_hours or 168.0
         machine = GPU_MACHINE
         env = {"BUCKET": BUCKET, "RUN_PREFIX": prefix, "WHEELHOUSE": GPU_WHEELHOUSE, "STAGE": "database",
-               "WEIGHTS_PREFIX": CONFIG["weights"]["gcs_prefix"].strip("/")}
+               "WEIGHTS_PREFIX": CONFIG["weights"]["gcs_prefix"].strip("/"),
+               "EXISTING_DB": a.existing_db.replace(f"gs://{BUCKET}/", "")}
         sp = jobs.spec(env, DATABASE_BOOT, machine, timeout, disk_gb=200, service_account=sa)
     print(f"run folder: gs://{BUCKET}/{prefix}/")
     if a.submit:

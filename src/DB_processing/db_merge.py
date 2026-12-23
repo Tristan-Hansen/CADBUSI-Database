@@ -5,6 +5,7 @@ import sqlite3
 
 import pandas as pd
 
+from src.DB_processing import label_compare, labels
 from src.DB_processing.database import DatabaseManager
 
 
@@ -54,10 +55,7 @@ def _refresh_studycases_from_anon(dest_path, anon_path):
     # Derive has_malignant / has_benign the same way parse_anon_file does
     # (dcm_parser.py:792-799) so the columns aren't NULL after the update.
     if 'left_diagnosis' in df.columns and 'right_diagnosis' in df.columns:
-        df['has_malignant'] = (
-            df['left_diagnosis'].str.contains('MALIGNANT', na=False) |
-            df['right_diagnosis'].str.contains('MALIGNANT', na=False)
-        )
+        df['has_malignant'] = labels.has_malignant(df)  # -1 = no diagnosis
         df['has_benign'] = (
             df['left_diagnosis'].str.contains('BENIGN', na=False) |
             df['right_diagnosis'].str.contains('BENIGN', na=False)
@@ -67,13 +65,14 @@ def _refresh_studycases_from_anon(dest_path, anon_path):
     # update_only=True doesn't waste work on rows it would skip anyway. Also
     # gives us an accurate "rows updated" count.
     conn = sqlite3.connect(dest_path)
-    existing = {r[0] for r in conn.execute("SELECT accession_number FROM StudyCases").fetchall()}
+    dest = pd.read_sql("SELECT accession_number AS db_acc, original_accession_number AS orig, study_laterality AS side "
+                       "FROM StudyCases", conn)
     conn.close()
-    total_csv = len(df)
-    df = df[df['accession_number'].isin(existing)].copy()
-    skipped = total_csv - len(df)
+    sides = _split_exam_rows(df, dest)
+    plain = df[df['accession_number'].isin(set(dest['db_acc']))]
+    skipped = len(set(df['accession_number']) - set(plain['accession_number']) - set(dest['orig'].dropna()))
 
-    records = df.to_dict('records')
+    records = plain.to_dict('records') + sides.to_dict('records')
     dm = DatabaseManager()
     dm.db_file = dest_path
     with dm as d:
@@ -84,6 +83,40 @@ def _refresh_studycases_from_anon(dest_path, anon_path):
     print(f"  StudyCases: {len(records):,} existing rows refreshed, "
           f"{skipped:,} CSV rows skipped (no matching accession in DEST), "
           f"row count change: {after - before:+,}")
+
+
+def _split_exam_rows(df, dest):
+    """CSV rows of two-sided exams, one per stored side. The database holds them as <acc>_L / <acc>_R, the CSV as <acc>."""
+    s = dest[dest['orig'].notna() & (dest['orig'] != '') & (dest['orig'] != dest['db_acc'])
+             & dest['side'].isin(['LEFT', 'RIGHT'])]
+    m = s.merge(df, left_on='orig', right_on='accession_number')
+    m['accession_number'], m['study_laterality'] = m['db_acc'], m['side']
+    for side, other in (('LEFT', 'right'), ('RIGHT', 'left')):
+        for col in (f'{other}_diagnosis', f'{other}_diagnosis_source'):
+            if col in m.columns:
+                m[col] = m[col].astype(object).mask(m['side'] == side, None)
+    if {'left_diagnosis', 'right_diagnosis'} <= set(m.columns):
+        m['has_malignant'] = labels.has_malignant(m)
+        m['has_benign'] = (m['left_diagnosis'].astype(str).str.contains('BENIGN')
+                           | m['right_diagnosis'].astype(str).str.contains('BENIGN'))
+    return m.drop(columns=['db_acc', 'orig', 'side'])
+
+
+def relabel(dest_path):
+    """Recompute has_malignant for every exam from its stored diagnoses, so exams from older builds that were saved as
+    0 (benign) without a diagnosis become -1 (unknown)."""
+    conn = sqlite3.connect(dest_path)
+    try:
+        d = pd.read_sql("SELECT rowid AS rid, left_diagnosis, right_diagnosis, study_laterality, has_malignant "
+                        "FROM StudyCases", conn)
+        d['new'] = labels.has_malignant(d)
+        d = d[d['new'] != d['has_malignant']]
+        conn.executemany("UPDATE StudyCases SET has_malignant = ? WHERE rowid = ?",
+                         [(int(n), int(r)) for n, r in zip(d['new'], d['rid'])])
+        conn.commit()
+    finally:
+        conn.close()
+    print(f"  has_malignant corrected on {len(d):,} rows ({int((d['new'] == labels.UNKNOWN).sum()):,} now unknown)")
 
 
 def _premerge_cleanup(dest_path):
@@ -118,17 +151,16 @@ def _table_columns(conn, table, schema='main'):
             if not (r[5] == 1 and r[2].upper() == 'INTEGER')]
 
 
-def merge_databases(src_path, dest_path, anon_data_path=None):
+def merge_databases(src_path, dest_path, anon_data_path=None, apply_labels=False):
     """Copy every row from each table in SRC into DEST using INSERT OR IGNORE,
     preserving existing DEST rows on conflict. Explicitly lists the column
     intersection so schema drift between SRC and DEST (e.g. new columns added
     to the destination after SRC was built) doesn't break the merge.
 
-    If anon_data_path is provided, after the table-by-table merge, also
-    refreshes clinical fields on existing DEST.StudyCases rows
-    (left/right_diagnosis, BI-RADS, findings, etc.). Rows in the CSV whose
-    accession_number is not already in DEST are skipped — no placeholder
-    rows are inserted.
+    Labels of exams already in DEST are not touched unless apply_labels is set. With anon_data_path alone, the labels
+    that would change are written to label_changes.csv / label_summary.txt next to DEST, for review.
+    With apply_labels as well, clinical fields on existing rows (left/right_diagnosis, BI-RADS, findings, etc.) are
+    refreshed from the CSV and has_malignant is recomputed for every row. CSV rows with no match in DEST are skipped.
     """
     src_path = os.path.abspath(src_path)
     dest_path = os.path.abspath(dest_path)
@@ -156,6 +188,10 @@ def merge_databases(src_path, dest_path, anon_data_path=None):
     dm.db_file = dest_path
     with dm:
         pass
+
+    if anon_data_path:                                                     # before new rows arrive: existing exams only
+        label_compare.report(label_compare.stored_sides(dest_path), label_compare.query_sides(anon_data_path),
+                             os.path.dirname(dest_path))
 
     conn = sqlite3.connect(dest_path)
     conn.execute("PRAGMA foreign_keys = ON")
@@ -201,8 +237,12 @@ def merge_databases(src_path, dest_path, anon_data_path=None):
     # After the table-by-table merge, optionally refresh StudyCases from the
     # latest anon_data.csv so existing rows pick up new clinical info even if
     # the incremental --existing-db parse skipped them.
-    if anon_data_path:
-        _refresh_studycases_from_anon(dest_path, anon_data_path)
+    if apply_labels:
+        if anon_data_path:
+            _refresh_studycases_from_anon(dest_path, anon_data_path)
+        relabel(dest_path)
+    else:
+        print("\nLabels of existing exams left as they were (--apply-labels updates them).")
 
     print("\nMerge complete.")
     print("Reminder: copy `images/` and `videos/` from the source DB's directory")

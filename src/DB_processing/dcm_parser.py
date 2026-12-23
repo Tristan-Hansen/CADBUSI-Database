@@ -13,6 +13,7 @@ import time
 import re
 from tools.storage_adapter import *
 from src.encrypt_keys import *
+from src.DB_processing import labels
 from src.DB_processing.tools import append_audit
 from src.DB_processing.database import DatabaseManager
 logging.getLogger().setLevel(logging.ERROR)
@@ -789,10 +790,7 @@ def parse_anon_file(anon_location, image_df):
 
     # Populate has_malignant and has_benign based on left_diagnosis and right_diagnosis
     # Check if either column contains MALIGNANT or BENIGN diagnosis
-    breast_csv['has_malignant'] = (
-        breast_csv['left_diagnosis'].str.contains('MALIGNANT', na=False) |
-        breast_csv['right_diagnosis'].str.contains('MALIGNANT', na=False)
-    )
+    breast_csv['has_malignant'] = labels.has_malignant(breast_csv)  # -1 = no diagnosis
     breast_csv['has_benign'] = (
         breast_csv['left_diagnosis'].str.contains('BENIGN', na=False) |
         breast_csv['right_diagnosis'].str.contains('BENIGN', na=False)
@@ -927,8 +925,14 @@ def get_existing_study_pairs(db_path):
     try:
         conn = sqlite3.connect(f'file:{os.path.abspath(db_path)}?mode=ro', uri=True)
         rows = conn.execute(
-            "SELECT DISTINCT patient_id, accession_number FROM StudyCases"
+            "SELECT patient_id, accession_number FROM StudyCases"
         ).fetchall()
+        # Two-sided exams are stored as <acc>_L / <acc>_R; the DICOM folders carry the original accession.
+        if 'original_accession_number' in {r[1] for r in conn.execute("PRAGMA table_info(StudyCases)")}:
+            rows += conn.execute(
+                "SELECT patient_id, original_accession_number FROM StudyCases "
+                "WHERE original_accession_number IS NOT NULL AND original_accession_number != ''"
+            ).fetchall()
         conn.close()
         pairs = {(str(p), str(a)) for p, a in rows}
         print(f"Loaded {len(pairs)} existing (patient_id, accession_number) pairs from {db_path}")

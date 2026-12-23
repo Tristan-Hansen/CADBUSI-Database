@@ -17,7 +17,7 @@ from src.DB_processing.tools import get_reader, reader, append_audit
 from src.DB_processing.database import DatabaseManager
 
 description_labels_dict = {
-    'area':{'axilla':['ax'], # Order matters, axilla takes dominance 
+    'area':{'axilla':['ax', 'xilla', 'armpit'], # Order matters, axilla takes dominance. 'xilla': OCR misreads of the first letters
             'breast':['breast'],
             'supraclavicular':['superclavicular','supraclavicular'],
             'subclavicular':['subclavicular','subclavcular']},
@@ -241,6 +241,32 @@ def ocr_image(image_file, description_mask, image_folder_path):
     except:
         return [image_file, None]
 
+def fill_missing_boxes(description_masks, image_df):
+    """Give frames where the detector found no annotation box the region the exam's other frames use.
+
+    The scanner prints the annotation in one place, so the median box of the exam is used, widened by a quarter of its
+    width each side and one box height up and down. Without a box a frame reads no text and its area stays 'unknown',
+    which is how some axilla frames went untagged. Same rule as CADBUSI-Production ocr_features.py (2026-12-09).
+    """
+    exam = image_df.drop_duplicates('image_name').set_index('image_name')['accession_number'].to_dict()
+    boxes = {}
+    for fn, box in description_masks:
+        if box:
+            boxes.setdefault(exam.get(os.path.basename(fn)), []).append(box)
+    out, filled = [], 0
+    for fn, box in description_masks:
+        found = boxes.get(exam.get(os.path.basename(fn)))
+        if not box and found:
+            x0, y0, x1, y1 = (int(v) for v in np.median(np.array(found), axis=0))
+            w, h = x1 - x0, y1 - y0
+            box = [max(0, x0 - w // 4), max(0, y0 - h), x1 + w // 4, y1 + h]
+            filled += 1
+        out.append((fn, box))
+    print(f"Annotation box taken from the exam's other frames for {filled} images")
+    append_audit("image_processing.boxes_from_sibling_frames", filled)
+    return out
+
+
 def get_OCR(image_folder_path, description_masks):
     # Create new description_masks with just the basenames
     basename_description_masks = [(os.path.basename(image_file), description_mask) 
@@ -285,6 +311,7 @@ def analyze_images(database_path):
         # Finding OCR Masks
         _, description_masks = find_masks(image_folder_path, 'mask_model', image_df, 1920, 1080)
         append_audit("image_processing.extracted_description_masks", len(description_masks))
+        description_masks = fill_missing_boxes(description_masks, image_df)
 
         # Performing OCR
         descriptions = get_OCR(image_folder_path, description_masks)

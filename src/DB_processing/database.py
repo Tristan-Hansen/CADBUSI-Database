@@ -6,6 +6,8 @@ import pandas as pd
 from typing import Optional, List, Dict, Any
 import os
 
+from src.DB_processing import labels
+
 
 class DatabaseManager:
     """Manages SQLite database connections and operations for DICOM processing."""
@@ -57,7 +59,7 @@ class DatabaseManager:
                 study_laterality TEXT,
                 birth_date TEXT,
                 test_description TEXT,
-                has_malignant INTEGER DEFAULT 0,
+                has_malignant INTEGER DEFAULT -1,
                 has_benign INTEGER DEFAULT 0,
                 is_biopsy INTEGER DEFAULT 0,
                 is_us_biopsy INTEGER DEFAULT 0,
@@ -434,7 +436,9 @@ class DatabaseManager:
                 values = []
                 for col in update_cols:
                     val = row.get(col)
-                    if col in boolean_columns:
+                    if col == 'has_malignant':
+                        values.append(labels.db_value(val))  # keeps -1 = unknown
+                    elif col in boolean_columns:
                         # Properly handle string 'T'/'F' values and boolean types
                         values.append(1 if val in ('T', True, 1, '1') else 0)
                     elif col in string_columns:
@@ -475,7 +479,9 @@ class DatabaseManager:
             values = []
             for col in present_columns:
                 val = row.get(col)
-                if col in boolean_columns:
+                if col == 'has_malignant':
+                    values.append(labels.db_value(val))  # keeps -1 = unknown
+                elif col in boolean_columns:
                     # Properly handle string 'T'/'F' values and boolean types
                     values.append(1 if val in ('T', True, 1, '1') else 0)
                 elif col in string_columns:

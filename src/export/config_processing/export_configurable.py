@@ -294,7 +294,6 @@ def compute_study_has_malignant(study_meta: pl.DataFrame) -> pl.DataFrame:
         pl.col("study_laterality").fill_null("").str.to_uppercase().alias("_lat_upper")
     )
 
-    both_null = pl.col("left_diagnosis").is_null() & pl.col("right_diagnosis").is_null()
     diag_expr = (
         pl.when(pl.col("_lat_upper") == "LEFT").then(pl.col("left_diagnosis"))
         .when(pl.col("_lat_upper") == "RIGHT").then(pl.col("right_diagnosis"))
@@ -307,7 +306,7 @@ def compute_study_has_malignant(study_meta: pl.DataFrame) -> pl.DataFrame:
     is_malignant = diag_expr.cast(pl.Utf8).str.to_uppercase().str.contains("MALIGNANT")
 
     return df.with_columns(
-        pl.when(both_null).then(pl.lit(-1))
+        pl.when(diag_expr.is_null()).then(pl.lit(-1))  # no diagnosis on the exam's own side
         .when(is_malignant).then(pl.lit(1))
         .otherwise(pl.lit(0))
         .cast(pl.Int32).alias("has_malignant")
@@ -606,7 +605,6 @@ def export_breast_data(
         pl.col("study_laterality").fill_null("").str.to_uppercase().alias("_lat_upper")
     )
 
-    both_null = pl.col("left_diagnosis").is_null() & pl.col("right_diagnosis").is_null()
     diag_expr = (
         pl.when(pl.col("_lat_upper") == "LEFT").then(pl.col("left_diagnosis"))
         .when(pl.col("_lat_upper") == "RIGHT").then(pl.col("right_diagnosis"))
@@ -619,7 +617,7 @@ def export_breast_data(
     is_malignant = diag_expr.cast(pl.Utf8).str.to_uppercase().str.contains("MALIGNANT")
 
     result_df = result_df.with_columns(
-        pl.when(both_null).then(pl.lit(-1))
+        pl.when(diag_expr.is_null()).then(pl.lit(-1))  # no diagnosis on the exam's own side
         .when(is_malignant).then(pl.lit(1))
         .otherwise(pl.lit(0))
         .cast(pl.Int32).alias("has_malignant")

@@ -1,6 +1,7 @@
 from config import CONFIG
 from src.DB_processing.image_processing import *
 from src.DB_processing.tools import append_audit
+from src.DB_processing import labels
 from src.DB_processing.database import DatabaseManager
 from scipy.spatial.distance import cdist
 from tqdm import tqdm
@@ -229,15 +230,7 @@ def apply_filters(CONFIG):
         #audit_stats['multi_region_removed'] = len(region_images)
 
         # Update has_malignant for all cases (vectorized)
-        both_null = breast_df['left_diagnosis'].isna() & breast_df['right_diagnosis'].isna()
-        left_mask = breast_df['study_laterality'] == 'LEFT'
-        left_malignant = breast_df['left_diagnosis'].fillna('').str.upper().str.contains('MALIGNANT')
-        right_mask = breast_df['study_laterality'] == 'RIGHT'
-        right_malignant = breast_df['right_diagnosis'].fillna('').str.upper().str.contains('MALIGNANT')
-
-        breast_df.loc[both_null, 'has_malignant'] = -1
-        breast_df.loc[left_mask & ~both_null, 'has_malignant'] = left_malignant[left_mask & ~both_null].astype(int)
-        breast_df.loc[right_mask & ~both_null, 'has_malignant'] = right_malignant[right_mask & ~both_null].astype(int)
+        breast_df['has_malignant'] = labels.has_malignant(breast_df)  # -1 = no diagnosis on the exam's own side
 
         # Persist has_malignant back to DB
         db.insert_study_cases_batch(
