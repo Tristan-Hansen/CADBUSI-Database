@@ -111,6 +111,7 @@ def find_masks(images_dir, model_name, db_to_process, max_width, max_height,
                 results = model.predict(
                     [items[i][1] for i in valid_idx],
                     conf=CONF,
+                    rect=False,  # always pad to a square, as in training; otherwise the box depends on the rest of the batch
                     verbose=False,
                 )
                 for i, r in zip(valid_idx, results):

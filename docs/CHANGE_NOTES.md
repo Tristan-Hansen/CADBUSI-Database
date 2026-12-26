@@ -95,3 +95,11 @@ needs BI-RADS 4 or higher and a biopsy exam on record. Possible fix: on two-side
 - **`cadbusi_2026_12_23.db` uploaded** next to the other databases, with an entry in `db_changelog.json`. = `cadbusi_2026_12_9.db` + the ready changes + the 48 switches + 7 treatment
   columns for 177,469 ultrasound rows since 2018 (lookup of all 88,208 patients). Compared value by value: exactly the listed changes.
 - **Bucket databases renamed** with two-digit months and days (`cadbusi_2026_12_9.db` -> `cadbusi_2026_12_09.db`). The labeling app and BUS_framework were switched to `cadbusi_2026_05_18.db`. Local copies keep the old names.
+
+**2026-12-26**
+
+- **Faster build**: later steps read images from the machine's disk instead of downloading them again (613,417 downloads -> 0 for 10,000 exams), and
+  per-image GPU work runs in processes. Compared with the old code on 10,000 exams: identical (painted-out calipers: 1 grey level).
+- **Text boxes**: images are always padded to a square, as in training. Before, the box depended on the other images in the batch. 2.7% of texts change.
+- **Leading zeros**: encrypted patient IDs were read back as numbers and lost a leading zero, and decryption dropped it too. Fixed for new builds.
+  `cadbusi_2026_12_26.db` = `cadbusi_2026_12_23.db` with 234 exams and 8,866 pathology rows corrected.

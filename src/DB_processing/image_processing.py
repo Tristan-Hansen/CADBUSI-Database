@@ -13,7 +13,7 @@ parent_dir = os.path.dirname(current_dir)
 sys.path.append(parent_dir)
 
 from src.ML_processing.mask_model import *
-from src.DB_processing.tools import get_reader, reader, append_audit
+from src.DB_processing.tools import get_reader, reader, append_audit, gpu_pool
 from src.DB_processing.database import DatabaseManager
 
 description_labels_dict = {
@@ -238,7 +238,8 @@ def ocr_image(image_file, description_mask, image_folder_path):
 
         text = ' '.join(r[1] for r in result)
         return [image_file, text]
-    except:
+    except Exception as e:
+        print(f"OCR failed for {image_file}: {e}")
         return [image_file, None]
 
 def fill_missing_boxes(description_masks, image_df):
@@ -272,7 +273,7 @@ def get_OCR(image_folder_path, description_masks):
     basename_description_masks = [(os.path.basename(image_file), description_mask) 
                                  for image_file, description_mask in description_masks]
     
-    with ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
+    with gpu_pool() as executor:
         # Pass basename to the future, but also provide a way to access the full path inside ocr_image
         futures = {executor.submit(ocr_image, basename, description_mask, image_folder_path): 
                   basename for basename, description_mask in basename_description_masks}

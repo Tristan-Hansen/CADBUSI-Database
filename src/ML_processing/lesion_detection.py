@@ -11,9 +11,11 @@ from scipy import ndimage
 from tools.storage_adapter import *
 from torch.cuda.amp import autocast
 from src.DB_processing.database import DatabaseManager
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
+from src.DB_processing.tools import gpu_pool
 from ultralytics import YOLO
 env = os.path.dirname(os.path.abspath(__file__))
+ENCODER_INPUT_SIZE = 256
 
 def get_target_data(db_manager, limit=None):
     """Get target images from database."""
@@ -432,52 +434,17 @@ def process_single_image(image_name, image_dir, image_data_row, model, yolo_mode
     return result
 
 
-def process_image_multithreading(image_names, image_dir, image_data_df, model, yolo_model, 
-                                      transform, device, encoder_input_size, save_debug_images=False, 
-                                      num_threads=6):
-    """
-    Process multiple images using multithreading with tqdm progress bar
-    """
-    # Pre-compute lookup dictionary ONCE
-    image_name_to_row = {}
-    for idx, row in image_data_df.iterrows():
-        # Use 'image_name' (the database column name)
-        image_name_to_row[row['image_name']] = row
-    
-    def worker(image_with_index):
-        image_index, image_name = image_with_index
-        # O(1) dictionary lookup
-        image_data_row = image_name_to_row[image_name]
-        
-        result = process_single_image(
-            image_name, image_dir, image_data_row, 
-            model, yolo_model, transform, device, encoder_input_size, save_debug_images
-        )
-        return image_index, result
-    
-    results = [None] * len(image_names)
-    with ThreadPoolExecutor(max_workers=num_threads) as executor:
-        # Submit all tasks with their indices
-        futures = {
-            executor.submit(worker, (i, image_name)): i 
-            for i, image_name in enumerate(image_names)
-        }
-        
-        # Collect results with tqdm progress bar
-        with tqdm(total=len(image_names), desc="Cropping lesions") as pbar:
-            for future in as_completed(futures):
-                try:
-                    image_index, result = future.result()
-                    results[image_index] = result
-                except Exception as e:
-                    image_index = futures[future]
-                    print(f"Error processing {image_names[image_index]}: {e}")
-                    results[image_index] = None
-                
-                pbar.update(1)
-    
-    return results
+@lru_cache(maxsize=1)
+def load_models():
+    yolo_model = YOLO(os.path.join(env, 'models', 'yolov11_lesion_detector_FP_control_2026_1_26.pt'))
+    return yolo_model, load_samus_model(env, device='cuda', encoder_input_size=ENCODER_INPUT_SIZE, low_image_size=128)
 
+
+def locate_one(task):
+    image_name, image_dir, image_data_row, save_debug_images = task
+    yolo_model, (model, transform, device) = load_models()
+    return process_single_image(image_name, image_dir, image_data_row, model, yolo_model, transform, device,
+                                ENCODER_INPUT_SIZE, save_debug_images)
 
 
 def Locate_Lesions(image_dir, save_debug_images=False):
@@ -493,24 +460,6 @@ def Locate_Lesions(image_dir, save_debug_images=False):
         None (updates database directly)
     """
     print("Starting lesion location using YOLO-based caliper detection...")
-    
-    # Load YOLO model
-    try:
-        model_path = os.path.join(env, 'models', 'yolov11_lesion_detector_FP_control_2026_1_26.pt')
-        yolo_model = YOLO(model_path)
-        print("YOLO model loaded successfully")
-    except Exception as e:
-        print(f"Failed to load YOLO model: {e}")
-        return None
-    
-    # Load SAMUS model
-    encoder_input_size = 256
-    model, transform, device = load_samus_model(
-        env,
-        device='cuda',
-        encoder_input_size=encoder_input_size,
-        low_image_size=128
-    )
     
     # Connect to database
     with DatabaseManager() as db:
@@ -551,17 +500,10 @@ def Locate_Lesions(image_dir, save_debug_images=False):
             print("No valid images found.")
             return
 
-        results = process_image_multithreading(
-            image_names=valid_images,
-            image_dir=image_dir,
-            image_data_df=image_data,
-            model=model,
-            yolo_model=yolo_model,
-            transform=transform,
-            device=device,
-            encoder_input_size=encoder_input_size,
-            save_debug_images=save_debug_images,
-        )
+        rows = {row['image_name']: row for _, row in image_data.iterrows()}
+        tasks = [(name, image_dir, rows[name], save_debug_images) for name in valid_images]
+        with gpu_pool() as pool:
+            results = list(tqdm(pool.map(locate_one, tasks, chunksize=4), total=len(tasks), desc="Cropping lesions"))
 
         # Update the database with results
         processed_count = 0

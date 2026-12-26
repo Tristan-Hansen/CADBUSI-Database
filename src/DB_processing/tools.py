@@ -1,5 +1,7 @@
 
+import multiprocessing
 import threading
+from concurrent.futures import ProcessPoolExecutor
 thread_local = threading.local()
 import os
 from tools.storage_adapter import *
@@ -118,6 +120,30 @@ def convert_numpy_types(obj):
         return {key: convert_numpy_types(value) for key, value in obj.items()}
     else:
         return obj
+
+def _start_gpu_worker(windir, bucket):
+    import torch
+    StorageClient.get_instance(windir, bucket)
+    torch.cuda.set_per_process_memory_fraction(0.15)  # reuse its own memory instead of crowding out the other workers
+
+
+def gpu_pool(workers=4):
+    """Processes for per-image GPU work. Threads of one Python process share a single core; processes do not.
+    Each process loads its own models on first use (get_reader, or an lru_cache'd loader)."""
+    import torch
+    from config import CONFIG
+    torch.cuda.empty_cache()  # hand back what earlier steps still hold
+    return ProcessPoolExecutor(workers, multiprocessing.get_context('spawn'),
+                               initializer=_start_gpu_worker, initargs=(CONFIG["WINDIR"], CONFIG["BUCKET"]))
+
+
+def text_boxes(reader, img):
+    """The boxes reader.readtext(img) returns, in the same order, without reading the text in them."""
+    horizontal, free = (boxes[0] for boxes in reader.detect(img))
+    h, w = img.shape[:2]
+    corners = [(max(0, x0), min(x1, w), max(0, y0), min(y1, h)) for x0, x1, y0, y1 in horizontal]
+    return [([[x0, y0], [x1, y0], [x1, y1], [x0, y1]],) for x0, x1, y0, y1 in corners] + [(box,) for box in free]
+
 
 def get_reader():
     # Check if this thread already has a reader

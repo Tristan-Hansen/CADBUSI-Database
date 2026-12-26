@@ -336,9 +336,8 @@ def ff1_decrypt(key, encrypted_number, domain_size):
     Returns:
         int: The decrypted number
     """
-    # Convert encrypted number to string and get its length
-    encrypted_str = str(encrypted_number)
-    length = len(encrypted_str)
+    # Length from the domain: the number itself has lost any leading zeros
+    length = len(str(domain_size)) - 1
 
     # Initialize the FF1 cipher with the same parameters used for encryption
     ff1 = pyffx.Integer(key, length)
@@ -369,7 +368,7 @@ def decrypt_single_id(encrypted_id, key = None):
         for part in parts:
             if part.strip().isdigit():
                 encrypted_num = int(part.strip())
-                part_length = len(str(encrypted_num))
+                part_length = len(part.strip())
                 
                 # Get domain size based on encrypted part length
                 domain_size = 10 ** part_length
@@ -385,7 +384,7 @@ def decrypt_single_id(encrypted_id, key = None):
         # Handle numeric IDs
         try:
             encrypted_num = int(str(encrypted_id).strip())
-            encrypted_length = len(str(encrypted_num))
+            encrypted_length = len(str(encrypted_id).strip())
             
             # Get domain size based on encrypted number length
             domain_size = 10 ** encrypted_length

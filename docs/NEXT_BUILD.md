@@ -2,7 +2,7 @@
 
 Open ideas and the log of edits: `CHANGE_NOTES.md`.
 
-Plan agreed with Tristan 2026-12-22: extend the current database (`cadbusi_2026_12_23.db`), do not rebuild. Download and process only
+Plan agreed with Tristan 2026-12-22: extend the current database (now `cadbusi_2026_12_26.db`), do not rebuild. Download and process only
 the DICOMs of new exams. Pathology and label rules stay as they are.
 
 | # | Change | Status |
@@ -12,16 +12,17 @@ the DICOMs of new exams. Pathology and label rules stay as they are.
 | 3 | `--existing-db` recognises two-sided exams | In code, tested |
 | 4 | The merge can refresh labels, two-sided exams included | In code, tested; **off by default**, it only reports what would change |
 | 5 | GCP database job: `--existing-db` option, no 3-hour limit | In code; dry run only |
-| 6 | Continue after a spot restart instead of starting over | Proposed |
+| 6 | Split the build into queued pieces, so a spot restart costs one piece (about 40 minutes) | In code |
 
-Tests: `python -m pytest tests`. Changes 1 to 5 have not run in a full database build yet.
+Tests: `python -m pytest tests`. New exams were built on 10,000 exams (2026-12-24); `--existing-db` has not run in a cloud build yet.
 
 ## Steps
 
 1. Query **all text** again, not only new exams. An exam's label depends on what happened later (follow-up, pathology), so older exams
    gain labels and new exams need the patient's history. The full pull on 2026-12-09 took 2 hours and cost under $1.
 2. Download only the new exams' DICOMs.
-3. `python -m src.cloud.launch_database --run-id <run> --stage database --existing-db Databases/.../cadbusi_2026_12_23.db`
+3. `python -m src.cloud.launch_database --run-id <run> --stage database --split --existing-db Databases/.../cadbusi_2026_12_26.db`
+   queues the pieces. Run it again to resubmit failed ones, then join them: `python -m src.cloud.piece merge <run>`
 4. `python main.py --merge-db <new db> <copy of current db> --anon-data <run>/anon_data.csv`. This adds the new exams and writes
    `label_changes.csv` + `label_summary.txt` for the old ones without touching their labels. After review, run it again with
    `--apply-labels` to update them and correct 0 to -1.
@@ -46,7 +47,9 @@ have reprocessed 31,555 exams (500,869 images) that are already in the database,
 **5. No time limit.** The job now asks for 7 days, the longest Vertex allows. The spend ledger counts that as $143 worst case; its cap is now
 $500 (Tristan, 2026-12-22: well above $100).
 
-**6. Spot restarts.** The new database is uploaded only at the end, so a reclaimed machine starts from zero.
+**6. Pieces.** A machine uploads its database only at the end, so a reclaimed machine starts from zero. `--split` gives each machine at most
+12,000 DICOMs (about 1,000 exams), whole patients together. We can run 6 T4 machines at once; Vertex keeps the other pieces waiting.
+Tested on 10,000 exams: 10 pieces merged = one machine, in 1 h 23 min instead of 5.8 h (8.5 h with the code before 2026-12-26).
 
 ## Treatment columns
 

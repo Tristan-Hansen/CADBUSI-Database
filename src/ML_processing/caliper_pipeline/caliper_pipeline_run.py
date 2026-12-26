@@ -5,6 +5,7 @@ Caliper detection pipeline.
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -158,7 +159,14 @@ def run_caliper_pipeline():
         locator_peak_max = [0.0] * n
         all_points = [[] for _ in range(n)]
 
-        with torch.no_grad():
+        def find_peaks(heatmaps, scales, indices):
+            for heatmap, scale, idx in zip(heatmaps, scales, indices):
+                locator_n_peaks[idx], locator_peak_max[idx], pts = _extract_peaks(heatmap, scale)
+                all_points[idx] = points_to_uncropped(pts, float(dataset.crop_x[idx]), float(dataset.crop_y[idx]))
+
+        # Peaks are found on the CPU while the GPU works on the next batch
+        with torch.no_grad(), ThreadPoolExecutor(3) as executor:
+            peak_jobs = []
             for unc_batch, crop_batch, loc_batch, scales, has_crop_batch, indices in tqdm(loader, desc="Models"):
                 unc_batch = unc_batch.to(device)
                 crop_batch = crop_batch.to(device)
@@ -176,12 +184,10 @@ def run_caliper_pipeline():
                     if has_crop_batch[j]:
                         probs_cropped[idx] = float(p_crop[j])
 
-                        # Peak finding on locator heatmap (CPU)
-                        n_pk, pk_max, pts = _extract_peaks(heatmaps[j], float(scales[j]))
-                        locator_n_peaks[idx] = n_pk
-                        locator_peak_max[idx] = pk_max
-                        cx, cy = dataset.crop_x[idx], dataset.crop_y[idx]
-                        all_points[idx] = points_to_uncropped(pts, float(cx), float(cy))
+                keep = has_crop_batch.numpy()
+                peak_jobs.append(executor.submit(find_peaks, heatmaps[keep], scales[keep].tolist(), indices[keep].tolist()))
+            for job in peak_jobs:
+                job.result()
 
         # Decide and build results
         print("Assembling results...")

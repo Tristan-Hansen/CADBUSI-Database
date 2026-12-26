@@ -8,6 +8,11 @@ import os
 
 from src.DB_processing import labels
 
+# Types for reading endpoint_data / anon_data. Without them pandas guesses from the rows in the file, so one exam could be stored
+# as '01234', '1234' or '1234.0' depending on which other exams were read with it. location_id is stored as '123.0'.
+ENDPOINT_TYPES = {'LOCATION_ID': float, **dict.fromkeys(
+    ['PATIENT_ID', 'ACCESSION_NUMBER', 'ZIPCODE', 'LOCATION_ZIP', 'RESULT_EMPLOYEE_ID', 'BI-RADS'], str)}
+
 
 class DatabaseManager:
     """Manages SQLite database connections and operations for DICOM processing."""

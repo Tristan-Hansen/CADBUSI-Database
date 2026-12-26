@@ -15,7 +15,7 @@ from tools.storage_adapter import *
 from src.encrypt_keys import *
 from src.DB_processing import labels
 from src.DB_processing.tools import append_audit
-from src.DB_processing.database import DatabaseManager
+from src.DB_processing.database import DatabaseManager, ENDPOINT_TYPES
 logging.getLogger().setLevel(logging.ERROR)
 warnings.filterwarnings('ignore', category=UserWarning, message='.*Invalid value for VR UI.*')
 env = os.path.dirname(os.path.abspath(__file__))
@@ -668,10 +668,11 @@ def parse_files(CONFIG, dcm_files_list, database_path, birads_4_accessions=None,
     
     # Process batches in parallel using ProcessPoolExecutor
     data_list = []
+    results_by_batch = {}
     failure_counter = 0
     
-    # Use more workers for CPU-bound tasks
-    num_workers = min(32, multiprocessing.cpu_count())
+    # More workers than cores: they mostly wait for downloads
+    num_workers = min(32, 3 * multiprocessing.cpu_count())
     
     with ProcessPoolExecutor(max_workers=num_workers) as executor:
         futures = {executor.submit(process_batch, batch): batch for batch in batches}
@@ -679,13 +680,18 @@ def parse_files(CONFIG, dcm_files_list, database_path, birads_4_accessions=None,
         for future in tqdm(as_completed(futures), total=len(futures), desc="Processing DICOM files"):
             try:
                 batch_results = future.result()
-                data_list.extend(batch_results)
+                results_by_batch[future] = batch_results
                 # Count failures in batch
                 batch_size_actual = len(futures[future])
                 failure_counter += batch_size_actual - len(batch_results)
             except Exception as exc:
                 print(f'Batch processing exception: {exc}')
                 failure_counter += len(futures[future])
+
+    # Input order, not the order workers happened to finish: it sets which images later share a model batch,
+    # so without this two runs of the same code can differ.
+    for future in futures:
+        data_list.extend(results_by_batch.get(future, []))
     
     if failure_counter > 0:
         print(f'Skipped {failure_counter} DICOMS from missing data or irrelevant data')
@@ -750,7 +756,7 @@ def parse_anon_file(anon_location, image_df):
 
     # Read CSV and convert columns to snake_case, preserving leading zeros
     anon_location = os.path.normpath(anon_location)
-    breast_csv = pd.read_csv(anon_location, dtype={'PATIENT_ID': str, 'ACCESSION_NUMBER': str})
+    breast_csv = pd.read_csv(anon_location, dtype=ENDPOINT_TYPES)
     breast_csv.columns = [to_snake_case(col) for col in breast_csv.columns]
     breast_csv = breast_csv.sort_values('patient_id')
 
@@ -1138,12 +1144,12 @@ def Parse_Dicom_Files(CONFIG, anon_location, lesion_anon_file, birads_anon_file,
 
     # Insert lesion/pathology data into database
     print("Inserting lesion/pathology data")
-    lesion_csv = pd.read_csv(lesion_anon_file)
+    lesion_csv = pd.read_csv(lesion_anon_file, dtype={'PATIENT_ID': str, 'ACCESSION_NUMBER': str})
     lesion_csv.columns = [to_snake_case(col) for col in lesion_csv.columns]
     
     # Insert lesion/description data into database
     print("Inserting birad/description data")
-    birads_csv = pd.read_csv(birads_anon_file)
+    birads_csv = pd.read_csv(birads_anon_file, dtype={'PATIENT_ID': str, 'ACCESSION_NUMBER': str})
     birads_csv.columns = [to_snake_case(col) for col in birads_csv.columns]
 
     with DatabaseManager() as db:

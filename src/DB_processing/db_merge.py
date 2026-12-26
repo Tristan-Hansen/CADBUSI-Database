@@ -6,7 +6,7 @@ import sqlite3
 import pandas as pd
 
 from src.DB_processing import label_compare, labels
-from src.DB_processing.database import DatabaseManager
+from src.DB_processing.database import DatabaseManager, ENDPOINT_TYPES
 
 
 def _to_snake_case(name):
@@ -47,7 +47,7 @@ def _refresh_studycases_from_anon(dest_path, anon_path):
         raise FileNotFoundError(f"anon_data.csv not found: {anon_path}")
 
     print(f"\nRefreshing StudyCases from {anon_path} ...")
-    df = pd.read_csv(anon_path, dtype={'PATIENT_ID': str, 'ACCESSION_NUMBER': str})
+    df = pd.read_csv(anon_path, dtype=ENDPOINT_TYPES)
     df.columns = [_to_snake_case(c) for c in df.columns]
     df['patient_id'] = df['patient_id'].astype(str).str.strip()
     df['accession_number'] = df['accession_number'].astype(str).str.strip()

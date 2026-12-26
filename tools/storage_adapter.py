@@ -7,6 +7,7 @@ import os
 from PIL import Image
 from threading import Lock
 from io import BytesIO
+import shutil
 import time
 from google.api_core import exceptions
 
@@ -34,6 +35,12 @@ class StorageClient:
                     cls._instance = cls(windir, bucket_name)
         return cls._instance
 
+# Optional local copies of the images a build writes, so later steps don't download them again (CADBUSI_IMAGE_CACHE=folder)
+CACHE = os.environ.get("CADBUSI_IMAGE_CACHE")
+
+def cache_path(path):
+    return os.path.join(CACHE, path.replace('\\', '/').replace('//', '/').strip('/'))
+
 def read_image(path, use_pil=False, max_retries=3, local_override = False):
     storage = StorageClient.get_instance()
     
@@ -43,7 +50,11 @@ def read_image(path, use_pil=False, max_retries=3, local_override = False):
             
             for attempt in range(max_retries):
                 try:
-                    bytes_data = blob.download_as_bytes()
+                    if CACHE and os.path.exists(cache_path(path)):
+                        with open(cache_path(path), 'rb') as f:
+                            bytes_data = f.read()
+                    else:
+                        bytes_data = blob.download_as_bytes()
                     break
                 except Exception as e:
                     if attempt == max_retries - 1:
@@ -150,6 +161,9 @@ def save_data(data, path, local_override=False, max_retries=5):
                 if isinstance(data, np.ndarray):
                     _, encoded = cv2.imencode('.png', data)
                     blob.upload_from_string(encoded.tobytes())
+                    if CACHE and shutil.disk_usage(CACHE).free > 20e9:
+                        os.makedirs(os.path.dirname(cache_path(path)), exist_ok=True)
+                        encoded.tofile(cache_path(path))
                 elif isinstance(data, (pd.DataFrame, pd.Series)):
                     buffer = io.StringIO()
                     data.to_csv(buffer, index=False)

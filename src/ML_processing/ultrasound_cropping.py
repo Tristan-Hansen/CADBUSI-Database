@@ -6,13 +6,13 @@ import torch
 import segmentation_models_pytorch as smp
 from torch.utils.data import Dataset, DataLoader
 from ultralytics import YOLO
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import lru_cache
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(current_dir)
 sys.path.append(parent_dir)
 
-from src.DB_processing.image_processing import get_reader
+from src.DB_processing.tools import get_reader, gpu_pool, text_boxes
 from src.DB_processing.database import DatabaseManager
 from tools.storage_adapter import *
 from ML_processing.simplify_region import simplify_us_region, polygon_to_storage
@@ -374,10 +374,18 @@ def get_valid_image_names_from_db(allowed_models):
     return image_to_model
 
 
+@lru_cache(maxsize=1)
+def get_orientation_model():
+    if not os.path.exists(YOLO_MODEL_PATH):
+        print(f"YOLO model not found at {YOLO_MODEL_PATH}, skipping orientation marker detection")
+        return None
+    return YOLO(YOLO_MODEL_PATH)
+
+
 def process_single_image_postprocessing(image_data):
     """Process a single image: OCR, YOLO, polygon extraction (CPU-bound, can parallelize)."""
-    (image_name, model_name, orig_h, orig_w, gray, binary_mask,
-     output_folders, ocr_reader, yolo_model) = image_data
+    image_name, model_name, orig_h, orig_w, gray, binary_mask, output_folders = image_data
+    ocr_reader, yolo_model = get_reader(), get_orientation_model()
 
     # Simplify mask to polygon
     shape_type, polygon, iou = simplify_us_region(binary_mask, scanner=model_name)
@@ -408,7 +416,7 @@ def process_single_image_postprocessing(image_data):
         ocr_right = orig_w
 
     ocr_region = gray[ocr_start_row:orig_h, ocr_left:ocr_right]
-    ocr_detections = ocr_reader.readtext(ocr_region)
+    ocr_detections = text_boxes(ocr_reader, ocr_region)
 
     # Find the minimum y-value of detected text (if any)
     if ocr_detections:
@@ -437,7 +445,7 @@ def process_single_image_postprocessing(image_data):
     if model_name in ['LOGIQE9', 'LOGIQE10']:
         left_width = int(orig_w / 5)
         left_region = gray_processed[:, :left_width]
-        left_ocr_detections = ocr_reader.readtext(left_region)
+        left_ocr_detections = text_boxes(ocr_reader, left_region)
 
         for detection in left_ocr_detections:
             bbox_ocr = detection[0]
@@ -475,7 +483,7 @@ def process_single_image_postprocessing(image_data):
     return (image_name, (x, y, w, h), model_name, us_polygon_str, debris_polygons_str)
 
 
-def process_batch_with_model(model, batch, output_folders, ocr_reader, yolo_model=None):
+def process_batch_with_model(model, batch, output_folders, pool):
     """Process a batch of images: GPU inference (serial), then parallel OCR/YOLO."""
 
     # GPU inference (serial, batched)
@@ -503,22 +511,10 @@ def process_batch_with_model(model, batch, output_folders, ocr_reader, yolo_mode
 
         # Package data for parallel processing
         image_data_list.append((
-            image_name, model_name, orig_h, orig_w, gray, binary_mask,
-            output_folders, ocr_reader, yolo_model
+            image_name, model_name, orig_h, orig_w, gray, binary_mask, output_folders
         ))
 
-    # Process all images in parallel (OCR/YOLO are CPU-bound)
-    results = []
-    with ThreadPoolExecutor(max_workers=6) as executor:
-        futures = [executor.submit(process_single_image_postprocessing, data)
-                   for data in image_data_list]
-
-        for future in as_completed(futures):
-            result = future.result()
-            if result is not None:
-                results.append(result)
-
-    return results
+    return [r for r in pool.map(process_single_image_postprocessing, image_data_list, chunksize=4) if r is not None]
 
 
 def generate_crop_regions(CONFIG):
@@ -568,20 +564,6 @@ def generate_crop_regions(CONFIG):
     seg_model = load_segmentation_model(MODEL_PATH, DEVICE)
     print("Model loaded successfully!")
 
-    # Initialize OCR reader
-    print("Initializing OCR reader...")
-    ocr_reader = get_reader()
-    print("OCR reader initialized!")
-
-    # Load YOLO orientation detection model
-    yolo_model = None
-    if os.path.exists(YOLO_MODEL_PATH):
-        print(f"\nLoading YOLO orientation model from {YOLO_MODEL_PATH}...")
-        yolo_model = YOLO(YOLO_MODEL_PATH)
-        print("YOLO model loaded successfully!")
-    else:
-        print(f"\nYOLO model not found at {YOLO_MODEL_PATH}, skipping orientation marker detection")
-
     # Flatten all images into a single list for batch processing
     all_images = []
     for model, images in images_by_model.items():
@@ -597,11 +579,10 @@ def generate_crop_regions(CONFIG):
     print(f"\nProcessing {len(all_images)} images...")
     all_results = []
 
-    for batch in tqdm(dataloader, desc="Processing"):
-        if batch is None:
-            continue
-        results = process_batch_with_model(seg_model, batch, output_folders, ocr_reader, yolo_model)
-        all_results.extend(results)
+    with gpu_pool() as pool:
+        for batch in tqdm(dataloader, desc="Processing"):
+            if batch is not None:
+                all_results.extend(process_batch_with_model(seg_model, batch, output_folders, pool))
 
     # Write results to database
     print(f"\nWriting {len(all_results)} crop regions to database...")
