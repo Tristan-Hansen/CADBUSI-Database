@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from config import CONFIG
 from src.DB_processing.image_processing import *
 from src.DB_processing.tools import append_audit

@@ -88,7 +88,7 @@ def process_single_image(args):
         return None
 
 
-def Inpaint_Dataset_N2N(input_folder, num_workers=8):
+def Inpaint_Dataset_N2N(input_folder, num_workers=4):
 
     # Derive inpainted/ folder as sibling of images/
     base_dir = os.path.dirname(input_folder.rstrip('/\\'))
@@ -132,6 +132,7 @@ def Inpaint_Dataset_N2N(input_folder, num_workers=8):
         ]
 
         # Process in parallel
+        torch.cuda.empty_cache()  # hand back what earlier steps still hold: cuDNN fails when the card is full
         new_rows = []
         with ThreadPoolExecutor(max_workers=num_workers) as executor:
             results = list(tqdm(
@@ -140,6 +141,8 @@ def Inpaint_Dataset_N2N(input_folder, num_workers=8):
                 desc="Inpainting Images"
             ))
             new_rows = [r for r in results if r is not None]
+        if len(new_rows) < len(args_list):
+            print(f"WARNING: {len(args_list) - len(new_rows)} of {len(args_list)} images could not be inpainted")
 
         # Update original rows with inpainted_version and populate CaliperPairs
         if new_rows:

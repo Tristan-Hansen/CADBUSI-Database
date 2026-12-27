@@ -63,7 +63,8 @@ def merge(run_id: str):
                 merge_databases(f"{d}/{p}.db", f"{d}/{pieces[0]}.db")
             if "SKIPPED" in log.getvalue():
                 raise SystemExit(log.getvalue())
-        b.blob(f"{run}/database_test/cadbusi.db").upload_from_filename(f"{d}/{pieces[0]}.db")
+        # in small parts, so a slow connection does not time out
+        b.blob(f"{run}/database_test/cadbusi.db", chunk_size=8 * 2**20).upload_from_filename(f"{d}/{pieces[0]}.db", timeout=600)
     print(f"{len(pieces)} pieces, {len(todo):,} files -> gs://{b.name}/{run}/database_test/")
 
 

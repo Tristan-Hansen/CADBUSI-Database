@@ -487,6 +487,20 @@ def parse_video_data(dcm, dataset, current_index, parsed_database, video_n_frame
 
 
 
+def region_darkness(im, d):
+    """Percent of nearly black pixels (20 or less) in the ultrasound region of an image about to be saved as PNG."""
+    try:
+        x0, y0, x1, y1 = (int(d[f'RegionLocation{k}']) for k in ('MinX0', 'MinY0', 'MaxX1', 'MaxY1'))
+    except KeyError:
+        return None
+    im = im[y0:y1, x0:x1]
+    if im.dtype != np.uint8 or im.shape[2:] not in ((), (3,)):
+        im = cv2.imdecode(cv2.imencode('.png', im)[1], cv2.IMREAD_COLOR)  # as later steps read it
+    if im.ndim == 3:
+        im = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    return 100 * np.sum(im <= 20) / ((x1 - x0) * (y1 - y0))
+
+
 def parse_single_dcm(dcm, current_index, parsed_database, video_n_frames, birads_4_accessions=None, max_retries=3):
     for attempt in range(max_retries):
         try:
@@ -629,6 +643,7 @@ def parse_single_dcm(dcm, current_index, parsed_database, video_n_frames, birads
     data_dict['ImageName'] = image_name
     data_dict['DicomHash'] = dicom_hash
     data_dict['RegionCount'] = region_count
+    data_dict['Darkness'] = region_darkness(im, data_dict)
     data_dict['RegionDataType'] = ','.join(region_data_types) if region_data_types else ''
     data_dict['SoftwareVersions'] = str(software_version)
     data_dict['ManufacturerModelName'] = str(manufacturer_model)
@@ -752,7 +767,7 @@ def parse_anon_file(anon_location, image_df):
     if not video_df.empty:
         video_df = video_df[common_columns + ['images_path', 'saved_frames']]
 
-    image_df = image_df[common_columns + ['image_name', 'region_count']]
+    image_df = image_df[common_columns + ['image_name', 'region_count', 'darkness']]
 
     # Read CSV and convert columns to snake_case, preserving leading zeros
     anon_location = os.path.normpath(anon_location)

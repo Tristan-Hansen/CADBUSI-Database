@@ -3,7 +3,7 @@ from PIL import Image
 import cv2, os, re, sys
 import numpy as np
 from tqdm import tqdm
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 import threading
 from tools.storage_adapter import *
 thread_local = threading.local()
@@ -145,66 +145,6 @@ def extract_descript_features( input_str, labels_dict ):
 
 
 
-# DARKNESS
-######################################################
-
-
-def process_darkness(image, row):
-    try:
-        region_x = row['region_location_min_x0']
-        region_y = row['region_location_min_y0']
-        region_w = row['region_location_max_x1'] - region_x
-        region_h = row['region_location_max_y1'] - region_y
-    except KeyError:
-        return None
-
-    # Extract region directly from original image (most efficient)
-    img_us = image[region_y:region_y+region_h, region_x:region_x+region_w]
-    
-    # Threshold and calculate darkness
-    _, img_us_bw = cv2.threshold(img_us, 20, 255, cv2.THRESH_BINARY)
-    darkness = 100 * np.sum(img_us_bw == 0) / (region_w * region_h)
-    
-    return darkness
-
-######################################################
-
-def process_single_image_combined(row, image_folder_path):
-    image_name = row['image_name']
-    image_path = os.path.join(image_folder_path, image_name)
-
-    # Read image and convert to grayscale
-    image = read_image(image_path)
-    if image is None:
-        return None
-
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
-    # Process darkness
-    darkness = process_darkness(image, row)
-    darkness_map = None
-    if darkness is not None:
-        darkness_map = (image_name, darkness)
-
-    return darkness_map
-
-def process_images_combined(image_folder_path, image_df):
-    darknesses = []
-
-    with ThreadPoolExecutor(max_workers=os.cpu_count()//2) as executor:
-        futures = {executor.submit(process_single_image_combined, row, image_folder_path): row
-                  for _, row in image_df.iterrows()}
-
-        with tqdm(total=len(futures), desc='Finding Darkness') as pbar:
-            for future in as_completed(futures):
-                result = future.result()
-                if result is not None:
-                    if result is not None:
-                        darknesses.append(result)
-                pbar.update()
-
-    return darknesses
-
 # OCR
 ######################################################
 
@@ -319,16 +259,8 @@ def analyze_images(database_path):
         valid_descriptions = sum(1 for desc in descriptions.values() if desc)
         append_audit("image_processing.extracted_ocr_descriptions", valid_descriptions)
 
-        # Finding Darkness
-        darknesses = process_images_combined(image_folder_path, image_df)
-        append_audit("image_processing.extracted_darkness_measurements", len(darknesses))
-
-        # Convert lists of tuples to dictionaries
-        darknesses_dict = {filename: value for filename, value in darknesses}
-
         # Update dataframe using map
         image_df['description'] = image_df['image_name'].map(descriptions)
-        image_df['darkness'] = image_df['image_name'].map(darknesses_dict)
 
         # Construct a temporary DataFrame with the feature extraction
         temp_df = image_df['description'].apply(lambda x: extract_descript_features(x, labels_dict=description_labels_dict)).apply(pd.Series)

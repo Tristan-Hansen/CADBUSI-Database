@@ -7,19 +7,18 @@ detected box coordinates back to full-image space.
 """
 
 import os
-from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import numpy as np
 from PIL import Image
 from ultralytics import YOLO
 from tqdm import tqdm
 from tools.storage_adapter import read_image, list_files, StorageClient
+from src.DB_processing.tools import gpu_pool
 
 env = os.path.dirname(os.path.abspath(__file__))
 MODEL_PATH = os.path.join(env, "models", "ocr_mask_yolo_2026_4_13.pt")
 CONF = 0.25
 BATCH_SIZE = 16
-NUM_WORKERS = 16
-PREFETCH_BATCHES = 2  # max in-flight loads = PREFETCH_BATCHES * BATCH_SIZE
 
 
 def get_first_image_in_each_folder(video_folder_path):
@@ -42,6 +41,42 @@ def get_first_image_in_each_folder(video_folder_path):
     return first_images
 
 
+@lru_cache(maxsize=1)
+def load_mask_model():
+    return YOLO(MODEL_PATH)
+
+
+def _bottom_half(path):
+    """(pixels of the bottom half, its first row), or (None, 0) if the image can't be read."""
+    try:
+        img = read_image(path, use_pil=True)
+        if img is None:
+            return None, 0
+        if img.mode != 'RGB':
+            img = img.convert('RGB')
+        w, h = img.size
+        return np.array(img.crop((0, h // 2, w, h))), h // 2
+    except Exception as e:
+        print(f"  [err load] {path}: {e}")
+        return None, 0
+
+
+def _find_boxes(task):
+    """[(filename, best box)] for one batch of images. Runs in a worker process."""
+    images_dir, filenames = task
+    images = [_bottom_half(os.path.join(images_dir, fn)) for fn in filenames]
+    found = [i for i, (pixels, _) in enumerate(images) if pixels is not None]
+    boxes = [[] for _ in filenames]
+    # rect=False: always pad to a square, as in training; otherwise the box depends on the rest of the batch
+    results = load_mask_model().predict([images[i][0] for i in found], conf=CONF, rect=False, verbose=False) if found else []
+    for i, r in zip(found, results):
+        if len(r.boxes):
+            x0, y0, x1, y1 = r.boxes.xyxy[r.boxes.conf.argmax()].tolist()
+            top = images[i][1]
+            boxes[i] = [int(x0), int(y0 + top), int(x1), int(y1 + top)]
+    return list(zip(filenames, boxes))
+
+
 def find_masks(images_dir, model_name, db_to_process, max_width, max_height,
                video_format=False):
     """
@@ -60,8 +95,6 @@ def find_masks(images_dir, model_name, db_to_process, max_width, max_height,
         of (filename, bbox) tuples. bbox is [x0, y0, x1, y1] in full-image
         pixel coords, or [] if no detection.
     """
-    model = YOLO(MODEL_PATH)
-
     # Resolve which files to process
     if video_format:
         all_first_images = get_first_image_in_each_folder(images_dir)
@@ -74,78 +107,9 @@ def find_masks(images_dir, model_name, db_to_process, max_width, max_height,
         file_list = [img_name for img_name in db_to_process['image_name'].values
                      if img_name in file_dict]
 
-    def _load_and_crop(filename):
-        try:
-            img = read_image(os.path.join(images_dir, filename), use_pil=True)
-            if img is None:
-                return filename, None, 0
-            if img.mode != 'RGB':
-                img = img.convert('RGB')
-            w, h = img.size
-            mid_y = h // 2
-            cropped_np = np.array(img.crop((0, mid_y, w, h)))
-            return filename, cropped_np, mid_y
-        except Exception as e:
-            tqdm.write(f"  [err load] {filename}: {e}")
-            return filename, None, 0
-
-    def _best_bbox(result, mid_y):
-        best_box = None
-        best_score = 0.0
-        for box in result.boxes:
-            score = box.conf[0].cpu().item()
-            if score > best_score:
-                best_score = score
-                best_box = box.xyxy[0].cpu().tolist()
-        if best_box is None:
-            return []
-        x0, y0, x1, y1 = best_box
-        return [int(x0), int(y0 + mid_y), int(x1), int(y1 + mid_y)]
-
-    def _run_batch(items):
-        """items: list of (fn, arr_or_None, mid_y). Appends results to description_masks."""
-        valid_idx = [i for i, (_, arr, _) in enumerate(items) if arr is not None]
-        bboxes = [[] for _ in items]
-        if valid_idx:
-            try:
-                results = model.predict(
-                    [items[i][1] for i in valid_idx],
-                    conf=CONF,
-                    rect=False,  # always pad to a square, as in training; otherwise the box depends on the rest of the batch
-                    verbose=False,
-                )
-                for i, r in zip(valid_idx, results):
-                    bboxes[i] = _best_bbox(r, items[i][2])
-            except Exception as e:
-                tqdm.write(f"  [err batch] {e}")
-        for (fn, _, _), bbox in zip(items, bboxes):
-            description_masks.append((fn, bbox))
-
-    description_masks = []
-    chunks = [file_list[i:i + BATCH_SIZE] for i in range(0, len(file_list), BATCH_SIZE)]
-
-    with ThreadPoolExecutor(max_workers=NUM_WORKERS) as executor:
-        pending = []  # FIFO of list-of-futures, one per prefetched chunk
-
-        # Prime the pipeline
-        for chunk in chunks[:PREFETCH_BATCHES]:
-            pending.append([executor.submit(_load_and_crop, fn) for fn in chunk])
-        next_submit = PREFETCH_BATCHES
-
-        pbar = tqdm(total=len(file_list), desc='Finding OCR Masks')
-        while pending:
-            current_futs = pending.pop(0)
-
-            # Keep the pool fed — submit another chunk before blocking on inference
-            if next_submit < len(chunks):
-                pending.append([executor.submit(_load_and_crop, fn) for fn in chunks[next_submit]])
-                next_submit += 1
-
-            items = [f.result() for f in current_futs]
-            _run_batch(items)
-            pbar.update(len(items))
-            # Free references so numpy arrays are GC'd before next batch
-            del items, current_futs
-        pbar.close()
+    batches = [(images_dir, file_list[i:i + BATCH_SIZE]) for i in range(0, len(file_list), BATCH_SIZE)]
+    with gpu_pool() as pool:
+        description_masks = [x for boxes in tqdm(pool.map(_find_boxes, batches), total=len(batches), desc='Finding OCR Masks')
+                             for x in boxes]
 
     return [], description_masks
